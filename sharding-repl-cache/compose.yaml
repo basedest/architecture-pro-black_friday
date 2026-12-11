@@ -1,0 +1,126 @@
+name: sharding-repl-cache
+
+x-mongo-image: &mongo-image mongo:7.0@sha256:3210401160ca092340cc794e2c26a428032b9b7b17cefc96a7e347d894bb1e02
+
+services:
+  cfg-1:
+    image: *mongo-image
+    command: &cfg-command [mongod, --configsvr, --replSet, cfg, --port, "27019", --bind_ip_all, --wiredTigerCacheSizeGB, "0.25"]
+    volumes:
+      - cfg-1-data:/data/configdb
+
+  cfg-2:
+    image: *mongo-image
+    command: *cfg-command
+    volumes:
+      - cfg-2-data:/data/configdb
+
+  cfg-3:
+    image: *mongo-image
+    command: *cfg-command
+    volumes:
+      - cfg-3-data:/data/configdb
+
+  shard1-1:
+    image: *mongo-image
+    command: &shard1-command [mongod, --shardsvr, --replSet, shard1, --port, "27018", --bind_ip_all, --wiredTigerCacheSizeGB, "0.25"]
+    volumes:
+      - shard1-1-data:/data/db
+
+  shard1-2:
+    image: *mongo-image
+    command: *shard1-command
+    volumes:
+      - shard1-2-data:/data/db
+
+  shard1-3:
+    image: *mongo-image
+    command: *shard1-command
+    volumes:
+      - shard1-3-data:/data/db
+
+  shard2-1:
+    image: *mongo-image
+    command: &shard2-command [mongod, --shardsvr, --replSet, shard2, --port, "27018", --bind_ip_all, --wiredTigerCacheSizeGB, "0.25"]
+    volumes:
+      - shard2-1-data:/data/db
+
+  shard2-2:
+    image: *mongo-image
+    command: *shard2-command
+    volumes:
+      - shard2-2-data:/data/db
+
+  shard2-3:
+    image: *mongo-image
+    command: *shard2-command
+    volumes:
+      - shard2-3-data:/data/db
+
+  rs-init:
+    image: *mongo-image
+    command: [mongosh, --quiet, --nodb, --file, /scripts/rs-init.js]
+    environment:
+      RS_MEMBERS: "3"
+    volumes:
+      - ../scripts/rs-init.js:/scripts/rs-init.js:ro
+    depends_on: [cfg-1, cfg-2, cfg-3, shard1-1, shard1-2, shard1-3, shard2-1, shard2-2, shard2-3]
+
+  mongos:
+    image: *mongo-image
+    command: [mongos, --configdb, "cfg/cfg-1:27019,cfg-2:27019,cfg-3:27019", --bind_ip_all, --port, "27017"]
+    depends_on:
+      rs-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --host, 127.0.0.1, --port, "27017", --eval, "quit(db.adminCommand({ping: 1}).ok === 1 ? 0 : 1)"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  data-init:
+    image: *mongo-image
+    command: [mongosh, --quiet, --nodb, --file, /scripts/data-init.js]
+    environment:
+      RS_MEMBERS: "3"
+    volumes:
+      - ../scripts/data-init.js:/scripts/data-init.js:ro
+    depends_on:
+      mongos:
+        condition: service_healthy
+
+  redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  pymongo-api:
+    image: kazhem/pymongo_api:1.0.0
+    platform: linux/amd64
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    environment:
+      MONGODB_URL: mongodb://mongos:27017
+      MONGODB_DATABASE_NAME: somedb
+      REDIS_URL: redis://redis:6379
+    volumes:
+      - ../api_app/app.py:/app/app.py:ro
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+volumes:
+  cfg-1-data:
+  cfg-2-data:
+  cfg-3-data:
+  shard1-1-data:
+  shard1-2-data:
+  shard1-3-data:
+  shard2-1-data:
+  shard2-2-data:
+  shard2-3-data:
