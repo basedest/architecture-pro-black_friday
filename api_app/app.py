@@ -99,17 +99,40 @@ async def root():
     replicaset_name = topology_description.replica_set_name
 
     shards = None
+    replica_sets = None
     if topology_type == "Sharded":
         shards_list = await client.admin.command("listShards")
         shards = {}
-        for shard in shards_list.get("shards", {}):
-            shards[shard["_id"]] = shard["host"]
+        replica_sets = {}
+        for shard in shards_list["shards"]:
+            name, host = shard["_id"], shard["host"]
+            shards[name] = host
+            _, separator, addresses = host.partition("/")
+            members = (addresses if separator else host).split(",")
+            replica_sets[name] = {"members": members, "member_count": len(members)}
+
+        if collection_names:
+            distribution = client.admin.aggregate([
+                {"$shardedDataDistribution": {}},
+                {"$match": {"ns": {"$in": [
+                    f"{DATABASE_NAME}.{name}" for name in collection_names
+                ]}}},
+            ])
+            async for stats in distribution:
+                name = stats["ns"].split(".", 1)[1]
+                owned = {
+                    shard["shardName"]: shard["numOwnedDocuments"]
+                    for shard in stats["shards"]
+                }
+                collections[name]["documents_by_shard"] = {
+                    shard: owned.get(shard, 0) for shard in shards
+                }
 
     cache_enabled = False
     if REDIS_URL:
         cache_enabled = FastAPICache.get_enable()
 
-    return {
+    result = {
         "mongo_topology_type": topology_type,
         "mongo_replicaset_name": replicaset_name,
         "mongo_db": DATABASE_NAME,
@@ -125,6 +148,9 @@ async def root():
         "status": "OK",
     }
 
+    if replica_sets is not None:
+        result["replica_sets"] = replica_sets
+    return result
 
 @app.get("/{collection_name}/count")
 async def collection_count(collection_name: str):
